@@ -1,0 +1,8 @@
+.venv/
+checkpoints/
+__pycache__/
+.ipynb_checkpoints/
+*.pth
+*.safetensors
+.DS_Store
+.pytest_cache/

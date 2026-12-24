@@ -1,0 +1,272 @@
+# CLAUDE.md — DoRA vs. LoRA at Small Scale (AI425/525 course project)
+
+This file is the project brief for Claude Code. Read it fully at the start of every session and follow it.
+
+## 0. Who I am and how to work with me
+
+- I am Güneş Altıner, a master's student in AI (AI425/525, LLM course based on Raschka, *Build a Large Language Model (From Scratch)*).
+- **Answer me in Turkish.** Code, comments, file names, commit messages and the report are in **English**.
+- I must be able to **explain every line** of this project in my report and presentation. Therefore:
+  - Write **simple, readable PyTorch**, in the style of the book (small classes, explicit loops, no clever one-liners).
+  - Add short comments that say **what a line does and the tensor shapes**, e.g. `# (batch, seq_len, d_out)`.
+  - Before writing a larger piece of code, give me a **short plan** (which files, which functions) and wait for my OK.
+  - After writing code, explain it to me briefly in Turkish (what it does, why, how it is tested).
+- Work in **small steps**: one module → its test → my review → git commit. Do not write the whole project at once.
+- Never silently change the experiment design in this file. If something here seems wrong or impossible, tell me and propose a change.
+- Do not invent results, numbers or citations. Every number in the report must come from a run in `results/` or from the paper.
+
+## 1. Project in one paragraph
+
+From-scratch PyTorch implementation of **LoRA** and **DoRA** layers, verified against the Hugging Face **PEFT** implementation, applied to **Qwen2.5-0.5B** for text classification on **SST-2** and **Emotion**. The two methods are compared across ranks (1–16) with multiple random seeds against **head-only** and **full fine-tuning** baselines, measuring accuracy, number of trainable parameters, training time and memory. The paper's **weight-decomposition analysis** (magnitude vs. direction changes, ΔM / ΔD) is reproduced to test whether DoRA's learning pattern resembles full fine-tuning at small scale. If time permits, the experiments are repeated on GPT-2 small.
+
+**Research questions**
+1. Does our from-scratch DoRA match PEFT's DoRA numerically? (correctness)
+2. Does DoRA beat LoRA at small scale, and is the gap larger at low ranks, as the paper reports for LLaMA-7B? (main question; a "no / only small difference" answer is a valid result)
+3. Does DoRA show a learning pattern (ΔM vs. ΔD) closer to full fine-tuning than LoRA does?
+4. What does DoRA cost compared to LoRA (parameters, time, memory), and what does the paper's "detach the norm" trick save?
+
+## 2. Reference paper (facts to use — do not change)
+
+- Liu, S.-Y., Wang, C.-Y., Yin, H., Molchanov, P., Wang, Y.-C. F., Cheng, K.-T., Chen, M.-H. **"DoRA: Weight-Decomposed Low-Rank Adaptation."** ICML 2024 (Oral). https://arxiv.org/abs/2402.09353 — official code: https://github.com/NVlabs/DoRA
+- ⚠️ Do not confuse it with a different paper that uses the same acronym: "DoRA: Enhancing Parameter-Efficient Fine-Tuning with Dynamic Rank Distribution" (arXiv:2405.17357). We only use arXiv:2402.09353.
+
+### 2.1 Method
+- Pretrained weight `W0`. LoRA: `W' = W0 + s·B·A`, with `A ∈ R^{r×in}`, `B ∈ R^{out×r}`, `B = 0` at init, scaling `s = α / r`.
+- DoRA (paper Eq. 5): `W' = m · (W0 + s·B·A) / ||W0 + s·B·A||_c`
+  - `m` = trainable **magnitude** vector, initialised as `m = ||W0||_c`; `W0` frozen; `A`, `B` as in LoRA.
+  - `||·||_c` is the norm of each weight vector that belongs to **one output feature**. In PyTorch's `nn.Linear` layout `weight` has shape `(out_features, in_features)`, so this is `torch.linalg.norm(weight, dim=1)` → shape `(out_features,)`. Our PEFT comparison test (Section 6) is the final judge of this convention.
+  - At init (`B = 0`) DoRA's output equals the frozen layer's output exactly.
+- **Detach trick** (paper Sec. 4.3): treat `||W0 + s·B·A||_c` as a constant (no gradient through the norm). Paper: −24.4% training memory on LLaMA-7B, −12.4% on VL-BART, about 0.2 accuracy difference. Implement as a flag `detach_norm: bool` (default `True`, which is also what PEFT does).
+- **Bias** (Qwen2's `q_proj`, `k_proj`, `v_proj` have a bias; `up_proj`, `down_proj` do not): the magnitude scales the weight part only; the bias is added unchanged. Match PEFT's behaviour; the PEFT test decides.
+- An efficient equivalent forward (used by PEFT): with `base = x @ W0ᵀ` (without bias) and `lora = s · x @ Aᵀ @ Bᵀ`, `scale = m / ||W0 + s·B·A||_c`, output `= scale · (base + lora) + bias`. Either form is fine if the test passes.
+- After training DoRA can be merged into a single weight (no inference overhead).
+
+### 2.2 Weight-decomposition analysis (paper Eq. 3–4)
+For a weight matrix with `k` output features (columns in the paper's notation), at checkpoint `t`:
+- `ΔM_t = (1/k) Σ_n | m_t^n − m_0^n |` (mean absolute change of the magnitudes; `m^n = ||W^n||`)
+- `ΔD_t = (1/k) Σ_n ( 1 − cos(W_t^n, W_0^n) )` (mean change of the directions)
+- The paper analysed the query (and value) matrices at 3 intermediate checkpoints + the final checkpoint and plotted ΔD (x) vs. ΔM (y).
+- Paper finding (VL-BART): LoRA shows a **positive** ΔD–ΔM correlation (0.83); full FT is **negative** (−0.62); DoRA is negative (−0.31), i.e. closer to FT.
+- For LoRA/DoRA compute these quantities on the **merged** weight `W'`.
+
+### 2.3 Paper numbers we compare against (LLaMA-7B, commonsense reasoning, average accuracy)
+| rank | LoRA | DoRA |
+|---|---|---|
+| 4 | 39.5 | 61.9 |
+| 8 | 40.7 | 77.9 |
+| 16 | 70.9 | 77.5 |
+| 32 | 74.7 | 78.4 |
+| 64 | 65.8 | 72.1 |
+Paper text: the gap widens for ranks below 8. Other averages: LLaMA-7B r=32: DoRA 78.4 vs LoRA 74.7; LLaMA3-8B: 85.2 vs 80.8.
+
+### 2.4 Paper hyper-parameters (commonsense reasoning) — our starting point
+- Target modules: **Q, K, V, Up, Down** → in Qwen2: `q_proj, k_proj, v_proj, up_proj, down_proj`.
+- α = 2·r (r=16 → α=32, r=32 → α=64). We use **α = 2r for every rank**.
+- dropout 0.05, AdamW, linear LR schedule, batch size 16, 100 warmup steps, 3 epochs.
+- LR (DoRA, LLaMA-7B): 2e-4 (r=16), 1e-4 (r=32). DoRA uses LoRA's configuration and only changes the LR.
+- Independent evidence: on GLUE with RoBERTa, DoRA (r=16) was only ≈ +0.4% over LoRA (r=16). So a small difference at our scale is plausible — design the experiments (seeds, low ranks) so that we can still say something meaningful.
+
+## 3. Environment
+
+- Local: macOS, VS Code, Python 3.11/3.12, virtual env in `.venv/` (activate: `source .venv/bin/activate`; Windows: `.venv\Scripts\activate`). Always run Python, pip and pytest **inside `.venv`**.
+- Local use is for **development and smoke tests only** (CPU or Apple MPS, tiny subsets).
+- Real experiments: **Google Colab, T4 GPU (16 GB)**, either via the Colab VS Code extension or the browser. The Colab runtime **cannot see local files**: it gets the code with `git clone` from my private GitHub repo. Results must be saved before the runtime ends (download / git push / Google Drive).
+- Packages (`requirements.txt`): torch, transformers, datasets, peft, accelerate, scikit-learn, pandas, matplotlib, tqdm, ipykernel, pytest. Exact versions are frozen in `requirements-lock.txt` (`pip freeze`) and reported.
+- Device selection: `cuda` → `mps` → `cpu`. Code must run on all three (no hard-coded `cuda`).
+- On T4: use fp32 for the adapters and the optimizer; use `torch.autocast(dtype=torch.float16)` for speed only if results stay stable (T4 has no bf16). Full fine-tuning may need a small batch + gradient accumulation.
+
+## 4. Repository layout
+
+```
+dora-project/
+├── CLAUDE.md                 # this file
+├── README.md                 # how to run everything
+├── requirements.txt / requirements-lock.txt
+├── configs/                  # optional: YAML/JSON experiment configs
+├── src/
+│   ├── data.py               # load + split + tokenize SST-2 / Emotion
+│   ├── adapters.py           # LoRALinear, DoRALinear (from scratch)
+│   ├── inject.py             # replace target nn.Linear modules, freeze the rest
+│   ├── train.py              # ONE run from CLI arguments, appends a row to results CSV
+│   ├── analysis.py           # ΔM / ΔD from saved checkpoints
+│   ├── plots.py              # all figures for the report
+│   └── utils.py              # seed, device, timing, memory, param counting
+├── tests/
+│   ├── test_adapters.py      # init equality, merge equality, PEFT equality
+│   ├── test_data.py          # split sizes, label sets
+│   └── test_inject.py        # module replacement, trainable counts, whole-model PEFT equality (tiny Qwen2)
+├── notebooks/
+│   ├── 00_check_setup.ipynb
+│   └── 01_colab_runs.ipynb   # clone repo, install, run experiment blocks
+├── results/                  # CSV files (committed to git)
+├── figures/                  # PNG/PDF figures (committed)
+└── checkpoints/              # adapter/magnitude weights for analysis (NOT in git)
+```
+`.gitignore`: `.venv/`, `checkpoints/`, `__pycache__/`, `.ipynb_checkpoints/`, `*.pth`, `*.safetensors`, `.DS_Store`, `.pytest_cache/`.
+
+## 5. Data
+
+| dataset | HF id | text column | classes | our splits |
+|---|---|---|---|---|
+| SST-2 | `stanfordnlp/sst2` | `sentence` | 2 (negative=0, positive=1) | train (67,349) → our **train** + **our validation** (stratified 5%, seed 42); official **validation (872) = our test** |
+| Emotion | `dair-ai/emotion` | `text` | 6 (sadness, joy, love, anger, fear, surprise) | official train 16,000 / validation 2,000 / test 2,000 |
+
+- ⚠️ The official SST-2 **test** labels are hidden (all `-1`). Never use that split.
+- Model selection (LR, early stopping) uses **only the validation split**; the test split is evaluated once per run at the end.
+- Optional for speed: a fixed SST-2 train subset (e.g. 10,000 examples, seed 42). If used, the same subset for every method; note it in the report.
+- Tokenisation: Qwen tokenizer, `max_length = 64` (check the length distribution first; increase if many texts are truncated), dynamic padding per batch.
+- Emotion is imbalanced → report **accuracy and macro-F1**. SST-2 → accuracy (+ macro-F1 for completeness).
+
+## 6. Model and methods
+
+- Main model: **`Qwen/Qwen2.5-0.5B`** (base model, not Instruct) loaded with `AutoModelForSequenceClassification` (`Qwen2ForSequenceClassification`): 24 layers, hidden size 896, 14 query heads, 2 KV heads, FFN 4864; classification head is `model.score` (Linear 896 → num_labels, no bias). The classifier uses the **last non-padding token**, so always set `model.config.pad_token_id = tokenizer.pad_token_id`.
+- Methods (`--method`):
+  - `head`: freeze everything except `score` (ch. 6 style baseline).
+  - `lora`: our `LoRALinear` on q,k,v,up,down + trainable `score`.
+  - `dora`: our `DoRALinear` on q,k,v,up,down + trainable `score`.
+  - `full`: all parameters trainable (upper reference).
+  - (`peft_lora`, `peft_dora`: same with PEFT `LoraConfig(..., use_dora=...)`, `modules_to_save=["score"]` — only for the correctness check and one sanity run.)
+- In every method the classification head `score` is trainable and freshly initialised with a fixed seed.
+- GPT-2 small (optional, Section 9): GPT-2 uses `Conv1D` (weight shape `(in, out)`) — PEFT's DoRA supports only embedding, linear and Conv2d layers, so for GPT-2 we use only our own implementation (handle the transposed weight).
+
+### 6.1 Required tests (`tests/test_adapters.py`, run with `pytest`)
+1. LoRA and DoRA output == frozen layer output at init (B = 0), with and without bias.
+2. Merged weight gives the same output as the adapter forward (after random non-zero B).
+3. **PEFT equality:** copy the same `W0`, bias, `A`, `B`, `m` into PEFT's DoRA layer (`use_dora=True`) and ours → `torch.allclose(out_ours, out_peft, atol=1e-5)` for a random input; also for LoRA (`use_dora=False`). Do the same for gradients of `A`, `B`, `m` (with `detach_norm=True`).
+4. Trainable-parameter counts: LoRA = r·(in+out) per adapted layer; DoRA = LoRA + out (magnitude) per layer.
+5. `detach_norm=True` and `False` give the same forward output.
+
+## 7. Training and logging (`src/train.py`)
+
+CLI: `python -m src.train --dataset {sst2,emotion} --method {head,lora,dora,full,peft_lora,peft_dora} --rank R --alpha A --lr LR --seed S [--epochs E] [--batch_size 16] [--max_train N] [--detach_norm 1] [--save_ckpts 1] [--out results/main.csv]`
+
+- AdamW (weight decay 0.0 for adapters unless decided otherwise), linear schedule with warmup (100 steps or ~6% of steps), batch size 16, dropout 0.05 on the adapter input, gradient clipping 1.0.
+- Epochs: start with 1–3 (decide after the LR sweep and timing); same number for all methods of a block.
+- Seeds: `0, 1, 2`. Set `random`, `numpy`, `torch` seeds; record them.
+- Evaluate on validation each epoch; keep the epoch with the best validation accuracy; report that epoch's test score.
+- If `--save_ckpts 1`: save adapter weights (A, B, m) and the merged q/v weights at 3 evenly spaced steps + the end → `checkpoints/{run_id}/step_{k}.pt`.
+- **One CSV row per run** in `results/*.csv` with columns:
+  `run_id, timestamp, dataset, method, rank, alpha, lr, seed, epochs, batch_size, max_train, detach_norm, trainable_params, total_params, trainable_pct, best_epoch, val_acc, val_f1, test_acc, test_f1, train_time_s, time_per_step_ms, peak_mem_mb, device, git_commit`
+- Append, never overwrite; skip a run whose `run_id` already exists (so interrupted Colab sessions can resume).
+
+## 8. Experiment plan (in this order)
+
+| # | block | settings | purpose |
+|---|---|---|---|
+| E0 | smoke test (local) | dora, r=4, 200 train examples, 20 steps | pipeline works, loss decreases, CSV written |
+| E1 | correctness | `pytest`; 1 short run `dora` vs `peft_dora` with same seed | implementation verified |
+| E2 | LR sweep | SST-2 (subset), lora & dora, r=8, lr ∈ {1e-4, 2e-4, 5e-4, 1e-3}, seed 0 | pick the best LR **per method** on validation |
+| E3 | baselines | head & full, both datasets, 3 seeds (full: LR sweep {1e-5, 2e-5, 5e-5}) | lower / upper reference |
+| E4 | **main rank sweep** | lora & dora, r ∈ {1, 2, 4, 8, 16}, α=2r, both datasets, 3 seeds | main table and figure |
+| E5 | detach ablation | dora r=8, detach_norm ∈ {1, 0}, SST-2, 3 seeds | memory/time/accuracy cost of the trick |
+| E6 | ΔM / ΔD analysis | checkpoints from full, lora r=8, dora r=8 (seed 0) | reproduce the paper's Figure-2-style plot |
+| E7 (optional) | GPT-2 small | lora & dora, r ∈ {2, 8}, SST-2 | model-size effect |
+
+Before E4, estimate the total GPU time from E2 timings and tell me; reduce (subset, epochs) if it does not fit into a few Colab sessions.
+
+## 9. Analysis, figures, report
+
+- Aggregate over seeds: mean ± std; for LoRA vs. DoRA per rank also report the per-seed differences (and a paired test only if meaningful — with 3 seeds be careful with claims).
+- Figures (`src/plots.py`, saved in `figures/`): (1) test accuracy vs. rank (log₂ x-axis), LoRA vs. DoRA, with head/full as horizontal lines, one panel per dataset; (2) accuracy vs. trainable parameters; (3) ΔD vs. ΔM scatter per method with checkpoint order and the correlation value; (4) time/memory bar chart incl. the detach ablation.
+- Report structure: Introduction → LoRA & DoRA (formulas) → Implementation & verification (PEFT test) → Experimental setup (data splits, hyper-parameters, versions, hardware) → Results (RQ1–RQ4) → Comparison with the paper's LLaMA results → Limitations (small model, classification instead of commonsense generation, few seeds, compute budget) → Conclusion.
+
+## 10. Known pitfalls (check these)
+
+- SST-2 test split has no labels (`-1`) → official validation is our test.
+- Forgetting `model.config.pad_token_id` → wrong last-token pooling / errors with padding.
+- PEFT DoRA does not support GPT-2 `Conv1D`.
+- Wrong norm axis in DoRA (per output feature) → the PEFT test catches it.
+- Magnitude `m` must be initialised from the **frozen** `W0` and be trainable; `W0` and bias frozen.
+- Make the comparison fair: same data, steps, batch size, seeds, schedule and target modules for LoRA and DoRA; only LR tuned per method.
+- Frozen model in `eval()` vs `train()` mode: dropout in the base model should follow the run's mode consistently.
+- Colab disconnects: save CSV rows immediately after each run; resume via `run_id`.
+- Do not tune anything on the test split.
+- transformers 5.x loads the model in the checkpoint dtype (**bfloat16** for Qwen2.5) unless told otherwise → always pass `dtype=torch.float32` to `from_pretrained` (otherwise: dtype mismatch errors or silent bf16 training).
+- datasets 5.x: `ds[split]["col"]` returns a `Column` object, not a list → wrap in `list(...)` before passing it to the tokenizer (inside `.map(batched=True)` the values are plain lists).
+
+## 11. Milestones (tick when done)
+
+- [x] Setup: venv, requirements, `00_check_setup.ipynb` runs (datasets + model + one forward pass)
+- [x] `src/data.py` + `tests/test_data.py`
+- [x] `src/adapters.py` (LoRALinear, DoRALinear) + `tests/test_adapters.py` all green, incl. PEFT equality
+- [x] `src/inject.py` + parameter counts printed for each method
+- [ ] `src/train.py` + E0 smoke test locally
+- [ ] Repo on GitHub, `01_colab_runs.ipynb` works on a T4
+- [ ] E1, E2 done → chosen LRs written here: LoRA = ____, DoRA = ____, full = ____
+- [ ] E3, E4, E5 done (CSV in `results/`)
+- [ ] E6 analysis + all figures
+- [ ] (optional) E7 GPT-2
+- [ ] Report + presentation
+
+## 12. Progress log (what has been done, with details)
+
+Keep this section up to date after every milestone: what was built, decisions taken, verified facts, open questions. Numbers here come from actual runs on the local machine (macOS, Apple MPS / CPU).
+
+### 12.1 Milestone 1 — Setup (done)
+- Files: `requirements.txt` (added `pytest`, which was missing), `requirements-lock.txt` (`pip freeze`), `.gitignore` (+ `.DS_Store`, `.pytest_cache/`), folders `configs/ src/ tests/ notebooks/ results/ figures/ checkpoints/`, empty `src/__init__.py` and `tests/__init__.py` (so `python -m src.train` and `from src.data import ...` work), `.gitkeep` in `results/` and `figures/`.
+- Versions (local `.venv`): Python 3.11.3, torch 2.15.0, transformers 5.27.1, datasets 5.2.0, peft 0.22.0, pytest 9.2.0. Local device: `mps`.
+- `notebooks/00_check_setup.ipynb` runs end-to-end. Verified facts:
+  - Split sizes match Section 5; SST-2 official test labels are all `-1` (1,821 rows).
+  - Label counts — SST-2 train: 29,780 neg / 37,569 pos (55.8% pos); SST-2 official validation: 428 / 444. Emotion train: sadness 4,666, joy 5,362, love 1,304, anger 2,159, fear 1,937, surprise 572.
+  - Majority-class baselines on our test splits: SST-2 444/872 = 50.9%; Emotion 695/2000 = 34.75% (always "joy").
+  - Token lengths (Qwen tokenizer, no truncation): SST-2 train median 9 / p99 42 / max 63; SST-2 validation median 23 / max 59; Emotion train median 18 / p99 54 / max 81. Texts > 64 tokens: 0% (SST-2), 0.06% (Emotion) → **`max_length = 64` kept**.
+  - SST-2 train contains short phrases, validation/test only full sentences (median 9 vs. 23 tokens) — known property of SST-2, mention in the report.
+  - Tokenizer: pad token `<|endoftext|>` (id 151643), `padding_side = right`.
+  - Model architecture as in Section 6; total params with a 2-class head: 494,034,560 (checked by hand: embeddings 136,134,656 + 24 × 14,912,384 + final norm 896 + score 1,792).
+  - Target module shapes (weight = (out, in)): q_proj (896, 896) bias; k_proj (128, 896) bias; v_proj (128, 896) bias; up_proj (4864, 896) no bias; down_proj (896, 4864) no bias. k/v have 128 outputs because of GQA (2 KV heads × head_dim 64). Qwen's MLP also has `gate_proj`, which we do not adapt (paper targets Q, K, V, Up, Down).
+  - Last-token pooling with right padding works: short sentence alone vs. in a padded batch → max |diff| 2.4e-5.
+
+### 12.2 Milestone 2 — Data (done)
+- `src/data.py`:
+  - `DATASET_INFO`: HF id, config, text column, number of labels, label names per dataset.
+  - `load_splits(name)` → `DatasetDict` with `train` / `validation` / `test`, columns exactly `text`, `label`. SST-2: official train split with `train_test_split(test_size=0.05, stratify_by_column="label", seed=42)` → **train 63,981 / validation 3,368**; official validation (872) = test. Positive ratio train 0.5578 vs. validation 0.5579. Emotion: config `"split"`, official 16,000 / 2,000 / 2,000.
+  - `subsample(dataset, n, seed=42)`: fixed train subset, always seed 42 (independent of the run seed), so every method and seed sees the same examples.
+  - `tokenize_splits(splits, tokenizer, max_length=64)`: truncation only, **no padding** (dynamic padding later).
+  - `collate_batch(examples, pad_token_id)`: right-pads each batch to its longest sequence; returns `input_ids (batch, seq_len)`, `attention_mask (batch, seq_len)`, `labels (batch,)` (all `long`).
+  - `build_dataloaders(name, tokenizer, batch_size, max_length, max_train, seed)` → `(loaders, num_labels)`. Only train is shuffled, with a `torch.Generator` seeded by the run seed (same seed → same batch order).
+- `tests/test_data.py`: 12 tests (split sizes, columns, label sets incl. no `-1`, stratification, determinism of split and subset, truncation without padding, right padding of a hand-made batch, dataloader shapes, shuffle depends on seed) — all pass.
+- **Open decision:** every SST-2 text ends with a trailing space (100% of train and test), so the last non-padding token is always the space token (id 220). Option: `.strip()` the texts in `load_splits`. Not applied yet — waiting for the user's decision.
+
+### 12.3 Milestone 3 — Adapters (done)
+- `src/adapters.py`:
+  - `LoRALinear(base_layer, rank, alpha, dropout=0.0)`: wraps a pretrained `nn.Linear`, freezes its weight and bias. `lora_A (rank, in)` with `kaiming_uniform_(a=√5)` (same as nn.Linear and PEFT), `lora_B (out, rank)` zeros, `scaling = alpha / rank`. Forward: `base_layer(x) + s · dropout(x) @ Aᵀ @ Bᵀ`. Methods `lora_delta()` = `s·B@A` and `merged_weight()` = `W0 + s·B@A`.
+  - `DoRALinear(base_layer, rank, alpha, dropout=0.0, detach_norm=True)`: subclass of `LoRALinear`, adds `magnitude (out,)` initialised as `||W0||_c = torch.linalg.norm(W0, dim=1)`. `weight_norm()` = row norms of `W0 + s·B@A`, `.detach()`ed if `detach_norm`. `merged_weight()` = `(m / norm)[:, None] · (W0 + s·B@A)`. Bias is never scaled by `m`.
+  - **Dropout detail (decision: match PEFT):** reading PEFT 0.22's source (`peft/tuners/lora/variants.py`, `DoraLinearVariant.forward`; `dora.py`, `DoraLinearLayer.forward`) showed that, in training mode with dropout, PEFT computes `W0·x + bias + (scale − 1)·W0·drop(x) + scale · s·B·A·drop(x)`. Without dropout (eval, or p = 0) this equals `scale·(W0·x + s·B·A·x) + bias` from Section 2.1. Our `DoRALinear.forward` implements exactly PEFT's form (one extra matmul only when dropout is active).
+  - PEFT also always detaches the norm (both `B@A` inside the norm and the norm itself) → our `detach_norm=True`. `detach_norm=False` (for the E5 ablation) lets the gradient flow through the norm into A and B; PEFT has no equivalent.
+- `tests/test_adapters.py`: 20 tests, all pass (full suite incl. data: 32 passed):
+  1. init equality for LoRA/DoRA, with/without bias; `m = ||W0||_c`, base frozen, `m` trainable;
+  2. `F.linear(x, merged_weight(), bias)` == adapter forward after random B (and m); row norms of the merged DoRA weight == `m`;
+  3. PEFT equality (PEFT `LoraConfig(target_modules=["lin"], use_dora=...)` on a 1-layer wrapper, same W0, bias, A, B, m copied in): outputs and gradients of A, B, m within `atol=1e-5`, in eval mode (with/without bias) **and in train mode with dropout 0.5** (same RNG seed before each forward → same dropout mask);
+  4. trainable params LoRA = r·(in+out), DoRA = r·(in+out) + out, and equal to PEFT's counts;
+  5. `detach_norm` True vs. False: same forward, same gradient for `m`, different gradient for `A`.
+- Extra check on real Qwen2.5-0.5B layer-0 weights (fp32, r=8, α=16, random B): LoRA vs. PEFT max |diff| = 0 for q_proj, v_proj, down_proj; DoRA max |diff| = 2.1e-4 (q_proj, outputs up to 81.8 → relative ≈ 3e-6), 6.3e-7 (v_proj), 4.8e-7 (down_proj); gradients of B identical. Differences are float32 rounding from a different order of operations.
+
+### 12.4 Milestone 4 — Injection and parameter counts (done)
+- `src/utils.py`: `set_seed(seed)` (random, numpy, torch — `torch.manual_seed` also seeds CUDA/MPS), `get_device()` (cuda → mps → cpu), `count_parameters(model)` → `(trainable, total)` (tied tensors counted once). Timing/memory helpers will be added with `train.py`.
+- `src/inject.py`:
+  - `load_base_model(num_labels, seed)`: tokenizer + `AutoModelForSequenceClassification` with **`dtype=torch.float32`**, sets `model.config.pad_token_id`, then re-initialises `score.weight ~ N(0, 0.02)` (`config.initializer_range`, same distribution transformers uses) after `set_seed(seed)`. **Decision:** the head is seeded with the **run seed** → for a given seed all methods start from the same head; different seeds give different heads.
+  - `inject_adapters(model, method, rank, alpha, dropout=0.05, detach_norm=True)`: first collects the names of all `nn.Linear` modules whose last name part is in `TARGET_MODULES = (q_proj, k_proj, v_proj, up_proj, down_proj)`, then replaces each with `LoRALinear` / `DoRALinear` via `setattr(parent, child, new_layer)`. Returns the replaced names (24 layers × 5 = 120 on Qwen2.5-0.5B). `o_proj` and `gate_proj` stay plain `nn.Linear`.
+  - `prepare_model(model, method, rank, alpha, dropout, detach_norm)`: `full` → all trainable; `head` → only `score.weight`; `lora`/`dora` → freeze all, inject, unfreeze `score.weight`; `peft_lora`/`peft_dora` → `get_peft_model` with `LoraConfig(target_modules=TARGET_MODULES, use_dora=..., modules_to_save=["score"])`.
+  - Order to keep in `train.py`: `load_base_model` (seeds + inits head) → `set_seed(seed)` → `prepare_model` (A initialisation uses the RNG). With this order LoRA and DoRA get the same A for the same seed.
+  - `python -m src.inject --num_labels N --rank R` prints the table below.
+- Parameter counts on Qwen2.5-0.5B (real model, α = 2r):
+
+  | method | trainable (2 classes, r=8) | % of total | trainable (6 classes, r=8) |
+  |---|---|---|---|
+  | head | 1,792 | 0.0004% | 5,376 |
+  | lora | 2,950,912 | 0.594% | 2,954,496 |
+  | dora | 3,116,800 | 0.627% | 3,120,384 |
+  | full | 494,034,560 | 100% | 494,038,144 |
+  | peft_lora | 2,950,912 | 0.594% | 2,954,496 |
+  | peft_dora | 3,116,800 | 0.627% | 3,120,384 |
+
+  - Hand check (r=8): per layer A+B = q 8·(896+896) + k 8·(896+128) + v 8·(896+128) + up 8·(896+4864) + down 8·(4864+896) = 122,880; × 24 = 2,949,120; + head 1,792 = 2,950,912 ✓. DoRA magnitudes per layer = 896+128+128+4864+896 = 6,912; × 24 = 165,888 ✓.
+  - Other ranks (2 classes): r=1: LoRA 370,432 / DoRA 536,320 (DoRA +45% params); r=16: LoRA 5,900,032 / DoRA 6,065,920 (+2.8%). The magnitude overhead is constant (165,888), so it matters most at low ranks → relevant for the "accuracy vs. trainable parameters" figure.
+  - PEFT's `total` is larger by exactly the head size (1,792 / 5,376), because `modules_to_save` keeps the frozen original head plus a trainable copy. Trainable counts are identical to ours.
+- `tests/test_inject.py` (tiny random Qwen2: 2 layers, hidden 64, 4 heads, 2 KV heads, FFN 128, 3 labels; no download): 14 tests, all pass — exactly the 5 target modules per layer replaced (o_proj, gate_proj, score untouched); trainable counts for all 6 methods equal the formula; base weights and embeddings frozen, only `lora_A/lora_B/magnitude/score.weight` trainable; adapter dropout 0.05; whole-model logits unchanged at init (lora, dora); **whole-model PEFT equality**: same A, B, m copied into PEFT → same logits and same gradients of every A and B for the HF cross-entropy loss (lora and dora).
+- Full test suite: **46 passed** (data 12, adapters 20, inject 14).
+
+### 12.5 Open items
+- `.strip()` for SST-2 texts (see 12.2).
+- Git repository not initialised yet (no commits so far).
+- Decisions from the first review still open (to be fixed before `train.py`): LR for the `head` baseline, weight decay for `full`, how "best epoch's test score" is computed, deterministic `run_id`.
