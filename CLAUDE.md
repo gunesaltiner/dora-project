@@ -292,14 +292,15 @@ Keep this section up to date after every milestone: what was built, decisions ta
 
 ### 12.7 Fixes after milestone 5 (2026-12-30, before the first Colab run)
 - **Head initialisation → zeros** (user: "if there is a problem, fix it"). `load_base_model` now does `nn.init.zeros_(model.score.weight)` instead of `normal_(std=0.02)`. Reason: finding in 12.5 (last hidden state norm ≈ 300 → random head gives logits ≈ ±10, first loss ≈ 6.4). The seed still controls A and the batch order, so the 3 seeds remain meaningful. With a zero head, the first step gives no gradient to the body (gradient into the hidden state = scoreᵀ · dL/dlogits = 0) — only the head moves; from step 2 on everything trains. `tests/test_inject.py` is unaffected (its tiny model is built directly with a random head, so the whole-model PEFT test still has non-zero gradients).
-  - E0 re-run with the zero head (same command as 12.5, output written outside `results/`): loss step 1 → **0.6931** (= ln 2), step 6 → 0.53, step 13 → 0.57, step 20 → 0.46; val_acc 0.71 (epoch 1) / 0.665 (epoch 2); test_acc **0.70** (200 examples). Old random head: first loss 6.43, val 0.56, test 0.43. `results/smoke.csv` still holds the old (random-head) E0 row.
+  - E0 re-run with the zero head (same command as 12.5, output written outside `results/`): loss step 1 → **0.6931** (= ln 2), step 6 → 0.53, step 13 → 0.57, step 20 → 0.46; val_acc 0.71 (epoch 1) / 0.665 (epoch 2); test_acc **0.70** (200 examples). Old random head: first loss 6.43, val 0.56, test 0.43.
+- **Commit `b35bcf5`** = these fixes. Then (user's request) the old random-head row was removed from `results/smoke.csv` and E0 was re-run into it with the committed code: row `sst2_dora_r4_a8_lr0.0002_s0_e2_n200_d1_steps20_eval200`, best epoch 1, val_acc 0.71, test_acc 0.70, test_f1 0.686, 24.3 s / 20 steps = 1,217 ms/step on MPS, `git_commit = b35bcf5` (clean). Identical numbers to the earlier re-run → same seed gives the same result on MPS.
+- The repository on GitHub is now **public** (user, 2026-12-30) → Colab can `git clone` without a token.
 - **`git_commit()` "-dirty" check limited to `src/`.** Before, any change of a tracked file counted — but `results/*.csv` are tracked and change after every run, so on Colab every run after the first would have been marked `-dirty`.
 - **Tests:** `test_train.py` +2 (`test_zero_head_gives_chance_loss` for 2 and 6 labels: head all zeros, logits 0, loss = ln(num_labels)). The tiny test checkpoint is now saved as `Qwen2ForCausalLM` (like the real Qwen checkpoint, which has no `score`); before, a saved 2-label head made loading with 6 labels fail with a size mismatch. Full suite: **58 passed**.
 - **`README.md`** added (setup, tests, one run, smoke test, layout).
 
 ### 12.8 Open items
-- Review and commit the fixes in 12.7.
-- `results/smoke.csv` holds the old random-head E0 row: delete it, or keep it and add a note.
+- Push `b35bcf5` and the following commit to GitHub (Colab clones from GitHub).
 - Milestone 6: `notebooks/01_colab_runs.ipynb`. On Colab do **not** install `requirements-lock.txt` as a whole (it pins torch 2.15.0 and Mac packages such as `appnope`, and would replace Colab's CUDA torch); install only the project libraries (transformers, datasets, peft, accelerate) pinned to the lock versions, keep Colab's torch, and record the versions. Results must survive the end of the runtime (Google Drive and/or git push).
 - Full fine-tuning on T4 may need gradient accumulation and/or fp16 autocast — not implemented yet; decide after the first T4 timing.
 - Global git config: the `nbstripout` filter points to a missing Python (`~/anaconda3/envs/myenv/bin/python3.10`) → harmless error message on every git command; user's own setting.
