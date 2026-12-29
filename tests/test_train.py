@@ -4,12 +4,14 @@ End-to-end runs use a TINY Qwen2 model saved to a temporary folder (real tokeniz
 a few steps), so they check the whole pipeline in seconds without the 0.5B model.
 """
 import csv
+import math
 
 import pytest
 import torch
-from transformers import AutoTokenizer, Qwen2Config, Qwen2ForSequenceClassification
+import torch.nn.functional as F
+from transformers import AutoTokenizer, Qwen2Config, Qwen2ForCausalLM
 
-from src.inject import MODEL_NAME
+from src.inject import MODEL_NAME, load_base_model
 from src.train import CSV_COLUMNS, checkpoint_steps, make_run_id, parse_args, train
 
 
@@ -21,7 +23,8 @@ def tiny_model_dir(tmp_path_factory):
     config = Qwen2Config(vocab_size=len(tokenizer), hidden_size=32, intermediate_size=64,
                          num_hidden_layers=2, num_attention_heads=4, num_key_value_heads=2)
     torch.manual_seed(0)
-    Qwen2ForSequenceClassification(config).save_pretrained(path)
+    # Like the real checkpoint: a causal LM without a "score" head (the head is created when loading)
+    Qwen2ForCausalLM(config).save_pretrained(path)
     tokenizer.save_pretrained(path)
     return str(path)
 
@@ -58,6 +61,20 @@ def test_head_and_full_have_no_rank():
 def test_checkpoint_steps():
     assert checkpoint_steps(100) == [25, 50, 75, 100]
     assert checkpoint_steps(4) == [1, 2, 3, 4]
+
+
+# ---------- head initialisation ----------
+
+@pytest.mark.parametrize("num_labels", [2, 6])
+def test_zero_head_gives_chance_loss(tiny_model_dir, num_labels):
+    model, tokenizer = load_base_model(num_labels, seed=0, model_name=tiny_model_dir)
+    assert torch.count_nonzero(model.score.weight) == 0
+    batch = tokenizer(["a gorgeous movie.", "bad."], padding=True, return_tensors="pt")
+    with torch.no_grad():
+        logits = model(**batch).logits                          # (2, num_labels)
+    assert torch.allclose(logits, torch.zeros_like(logits))
+    loss = F.cross_entropy(logits, torch.tensor([0, 1]))
+    assert abs(loss.item() - math.log(num_labels)) < 1e-6      # chance level: ln(num_labels)
 
 
 # ---------- end-to-end with the tiny model ----------

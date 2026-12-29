@@ -127,7 +127,7 @@ dora-project/
   - `dora`: our `DoRALinear` on q,k,v,up,down + trainable `score`.
   - `full`: all parameters trainable (upper reference).
   - (`peft_lora`, `peft_dora`: same with PEFT `LoraConfig(..., use_dora=...)`, `modules_to_save=["score"]` — only for the correctness check and one sanity run.)
-- In every method the classification head `score` is trainable and freshly initialised with a fixed seed.
+- In every method the classification head `score` is trainable and freshly initialised with **zeros** (decided 2026-12-30, see 12.7; originally: random with a fixed seed). Initial logits are 0 → first loss = ln(num_labels).
 - GPT-2 small (optional, Section 9): GPT-2 uses `Conv1D` (weight shape `(in, out)`) — PEFT's DoRA supports only embedding, linear and Conv2d layers, so for GPT-2 we use only our own implementation (handle the transposed weight).
 
 ### 6.1 Required tests (`tests/test_adapters.py`, run with `pytest`)
@@ -287,8 +287,19 @@ Keep this section up to date after every milestone: what was built, decisions ta
   - Speed on MPS: 25.4 s for 20 steps → **1,268 ms/step** (fp32, batch 16, r=4). Whole command ≈ 63 s incl. loading and evaluation. T4 timing still to be measured (E2).
 - **Finding: very large initial loss.** Binary cross-entropy at chance is ln 2 ≈ 0.69, but the first loss is 6.4 (8.6 on 4 hand-written sentences). Cause: the last-token hidden state of Qwen2.5-0.5B (after the final norm) has norm ≈ 220–335 with single dimensions up to ≈ 209 ("massive activations"), so a head drawn from N(0, 0.02) already gives logits around ±10 (e.g. [−11.1, 1.2]) and every example is confidently assigned to one class. Gradient clipping limits the damage, but early steps are spent undoing the random head. Proposal (NOT applied, design decision for the user): initialise `score.weight` with zeros → initial logits 0, loss exactly ln(num_labels), same start for every seed and method (the seed still changes A and the batch order). Alternative: a much smaller std.
 
-### 12.6 Open items
-- Decide on the head initialisation (see finding in 12.5).
-- Review and commit milestone 5.
+### 12.6 GitHub
+- User created the GitHub repo and pushed: remote `origin` = `https://github.com/gunesaltiner/dora-project.git`, branch `main`. Commits: `13e0312` (milestones 1–4), `977a2f7` (milestone 5, committed by the user as-is, i.e. still with the random head).
+
+### 12.7 Fixes after milestone 5 (2026-12-30, before the first Colab run)
+- **Head initialisation → zeros** (user: "if there is a problem, fix it"). `load_base_model` now does `nn.init.zeros_(model.score.weight)` instead of `normal_(std=0.02)`. Reason: finding in 12.5 (last hidden state norm ≈ 300 → random head gives logits ≈ ±10, first loss ≈ 6.4). The seed still controls A and the batch order, so the 3 seeds remain meaningful. With a zero head, the first step gives no gradient to the body (gradient into the hidden state = scoreᵀ · dL/dlogits = 0) — only the head moves; from step 2 on everything trains. `tests/test_inject.py` is unaffected (its tiny model is built directly with a random head, so the whole-model PEFT test still has non-zero gradients).
+  - E0 re-run with the zero head (same command as 12.5, output written outside `results/`): loss step 1 → **0.6931** (= ln 2), step 6 → 0.53, step 13 → 0.57, step 20 → 0.46; val_acc 0.71 (epoch 1) / 0.665 (epoch 2); test_acc **0.70** (200 examples). Old random head: first loss 6.43, val 0.56, test 0.43. `results/smoke.csv` still holds the old (random-head) E0 row.
+- **`git_commit()` "-dirty" check limited to `src/`.** Before, any change of a tracked file counted — but `results/*.csv` are tracked and change after every run, so on Colab every run after the first would have been marked `-dirty`.
+- **Tests:** `test_train.py` +2 (`test_zero_head_gives_chance_loss` for 2 and 6 labels: head all zeros, logits 0, loss = ln(num_labels)). The tiny test checkpoint is now saved as `Qwen2ForCausalLM` (like the real Qwen checkpoint, which has no `score`); before, a saved 2-label head made loading with 6 labels fail with a size mismatch. Full suite: **58 passed**.
+- **`README.md`** added (setup, tests, one run, smoke test, layout).
+
+### 12.8 Open items
+- Review and commit the fixes in 12.7.
+- `results/smoke.csv` holds the old random-head E0 row: delete it, or keep it and add a note.
+- Milestone 6: `notebooks/01_colab_runs.ipynb`. On Colab do **not** install `requirements-lock.txt` as a whole (it pins torch 2.15.0 and Mac packages such as `appnope`, and would replace Colab's CUDA torch); install only the project libraries (transformers, datasets, peft, accelerate) pinned to the lock versions, keep Colab's torch, and record the versions. Results must survive the end of the runtime (Google Drive and/or git push).
 - Full fine-tuning on T4 may need gradient accumulation and/or fp16 autocast — not implemented yet; decide after the first T4 timing.
-- `results/smoke.csv` (E0 row) is in `results/`; keep it as evidence of E0 or delete before the real runs.
+- Global git config: the `nbstripout` filter points to a missing Python (`~/anaconda3/envs/myenv/bin/python3.10`) → harmless error message on every git command; user's own setting.

@@ -63,11 +63,15 @@ def peak_memory_mb(device):
 
 
 def git_commit():
-    """Short hash of the current git commit, with "-dirty" if there are uncommitted changes."""
+    """Short hash of the current git commit, with "-dirty" if the CODE (src/) has uncommitted changes.
+
+    Only src/ is checked: results/*.csv are tracked too and change after every run,
+    which must not mark the next runs as "dirty".
+    """
     try:
         commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"],
                                 capture_output=True, text=True, check=True).stdout.strip()
-        status = subprocess.run(["git", "status", "--porcelain", "--untracked-files=no"],
+        status = subprocess.run(["git", "status", "--porcelain", "--untracked-files=no", "--", "src"],
                                 capture_output=True, text=True, check=True).stdout.strip()
     except (subprocess.CalledProcessError, FileNotFoundError):
         return "unknown"

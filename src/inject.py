@@ -24,8 +24,11 @@ METHODS = ("head", "lora", "dora", "full", "peft_lora", "peft_dora")
 def load_base_model(num_labels, seed, model_name=MODEL_NAME):
     """Load the pretrained model in fp32 with a freshly initialised classification head.
 
-    The head `score` (Linear hidden -> num_labels, no bias) is re-initialised with the run seed,
-    so for the same seed every method starts from the same head.
+    The head `score` (Linear hidden -> num_labels, no bias) is initialised with ZEROS:
+    Qwen's last hidden state has a norm of ~300, so even a small random head (std 0.02) gives
+    logits around +-10 and a first loss of ~6 instead of ln(2) = 0.69. With zeros all logits
+    start at 0 and the first loss is exactly ln(num_labels) (CLAUDE.md, Section 12.5/12.7).
+    The run seed still controls the adapters' A initialisation and the batch order.
     """
     tokenizer = AutoTokenizer.from_pretrained(model_name)
     # transformers 5.x would load the checkpoint dtype (bfloat16) -> ask for float32 explicitly
@@ -34,8 +37,7 @@ def load_base_model(num_labels, seed, model_name=MODEL_NAME):
     model.config.pad_token_id = tokenizer.pad_token_id  # needed for last non-padding token pooling
 
     set_seed(seed)
-    std = model.config.initializer_range                 # 0.02, same as transformers' own init
-    nn.init.normal_(model.score.weight, mean=0.0, std=std)  # score.weight: (num_labels, hidden)
+    nn.init.zeros_(model.score.weight)                   # score.weight: (num_labels, hidden), all 0
     return model, tokenizer
 
 
