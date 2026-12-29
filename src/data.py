@@ -70,7 +70,15 @@ def load_splits(name):
         splits = splits.rename_column(info["text_col"], "text")
     extra_cols = [c for c in splits["train"].column_names if c not in ("text", "label")]
     splits = splits.remove_columns(extra_cols)  # e.g. SST-2's "idx"
+
+    # Every SST-2 text ends with a space -> the last token would always be " ".
+    # Strip leading/trailing whitespace so the last token is a real word or punctuation.
+    splits = splits.map(strip_text)
     return splits
+
+
+def strip_text(example):
+    return {"text": example["text"].strip()}
 
 
 def subsample(dataset, n, seed=SPLIT_SEED):
@@ -115,14 +123,18 @@ def collate_batch(examples, pad_token_id):
     }
 
 
-def build_dataloaders(name, tokenizer, batch_size=16, max_length=64, max_train=None, seed=0):
+def build_dataloaders(name, tokenizer, batch_size=16, max_length=64, max_train=None, seed=0,
+                      max_eval=None):
     """Load, split, (optionally) subsample and tokenize a dataset; return DataLoaders.
 
     seed: the run seed; it only controls the shuffling order of the training batches.
-    The splits and the train subset always use SPLIT_SEED, so they are identical in every run.
+    The splits and the subsets always use SPLIT_SEED, so they are identical in every run.
+    max_eval: ONLY for quick smoke tests — fixed subset of validation and test.
     """
     splits = load_splits(name)
     splits["train"] = subsample(splits["train"], max_train)
+    splits["validation"] = subsample(splits["validation"], max_eval)
+    splits["test"] = subsample(splits["test"], max_eval)
     tokenized = tokenize_splits(splits, tokenizer, max_length)
 
     collate = partial(collate_batch, pad_token_id=tokenizer.pad_token_id)

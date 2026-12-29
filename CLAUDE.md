@@ -94,7 +94,8 @@ dora-project/
 ├── tests/
 │   ├── test_adapters.py      # init equality, merge equality, PEFT equality
 │   ├── test_data.py          # split sizes, label sets
-│   └── test_inject.py        # module replacement, trainable counts, whole-model PEFT equality (tiny Qwen2)
+│   ├── test_inject.py        # module replacement, trainable counts, whole-model PEFT equality (tiny Qwen2)
+│   └── test_train.py         # run_id, checkpoints, end-to-end runs with a tiny Qwen2 + CSV / skip
 ├── notebooks/
 │   ├── 00_check_setup.ipynb
 │   └── 01_colab_runs.ipynb   # clone repo, install, run experiment blocks
@@ -140,14 +141,15 @@ dora-project/
 
 CLI: `python -m src.train --dataset {sst2,emotion} --method {head,lora,dora,full,peft_lora,peft_dora} --rank R --alpha A --lr LR --seed S [--epochs E] [--batch_size 16] [--max_train N] [--detach_norm 1] [--save_ckpts 1] [--out results/main.csv]`
 
-- AdamW (weight decay 0.0 for adapters unless decided otherwise), linear schedule with warmup (100 steps or ~6% of steps), batch size 16, dropout 0.05 on the adapter input, gradient clipping 1.0.
+- AdamW (weight decay 0.0 for **all** methods, incl. `full` — decided 2026-12-24), linear schedule with warmup (`min(100, round(6% of all steps))`), batch size 16, dropout 0.05 on the adapter input, gradient clipping 1.0.
 - Epochs: start with 1–3 (decide after the LR sweep and timing); same number for all methods of a block.
 - Seeds: `0, 1, 2`. Set `random`, `numpy`, `torch` seeds; record them.
-- Evaluate on validation each epoch; keep the epoch with the best validation accuracy; report that epoch's test score.
+- Evaluate on validation each epoch; keep the epoch with the best validation accuracy; report that epoch's test score. Implementation (decided 2026-12-24): val **and** test are measured after every epoch (no weights stored); only the test score of the best-val epoch (first one on ties) is written to the CSV. Nothing is selected on test.
 - If `--save_ckpts 1`: save adapter weights (A, B, m) and the merged q/v weights at 3 evenly spaced steps + the end → `checkpoints/{run_id}/step_{k}.pt`.
 - **One CSV row per run** in `results/*.csv` with columns:
   `run_id, timestamp, dataset, method, rank, alpha, lr, seed, epochs, batch_size, max_train, detach_norm, trainable_params, total_params, trainable_pct, best_epoch, val_acc, val_f1, test_acc, test_f1, train_time_s, time_per_step_ms, peak_mem_mb, device, git_commit`
 - Append, never overwrite; skip a run whose `run_id` already exists (so interrupted Colab sessions can resume).
+- `run_id` is deterministic (decided 2026-12-24): `{dataset}_{method}_r{rank}_a{alpha}_lr{lr}_s{seed}_e{epochs}_n{max_train|all}_d{detach_norm}`, plus `_b…`, `_drop…`, `_wd…`, `_wu…`, `_len…`, `_steps…`, `_eval…` for settings that differ from their default. For `head` / `full`, rank and alpha are recorded as 0.
 
 ## 8. Experiment plan (in this order)
 
@@ -156,7 +158,7 @@ CLI: `python -m src.train --dataset {sst2,emotion} --method {head,lora,dora,full
 | E0 | smoke test (local) | dora, r=4, 200 train examples, 20 steps | pipeline works, loss decreases, CSV written |
 | E1 | correctness | `pytest`; 1 short run `dora` vs `peft_dora` with same seed | implementation verified |
 | E2 | LR sweep | SST-2 (subset), lora & dora, r=8, lr ∈ {1e-4, 2e-4, 5e-4, 1e-3}, seed 0 | pick the best LR **per method** on validation |
-| E3 | baselines | head & full, both datasets, 3 seeds (full: LR sweep {1e-5, 2e-5, 5e-5}) | lower / upper reference |
+| E3 | baselines | head & full, both datasets, 3 seeds (full: LR sweep {1e-5, 2e-5, 5e-5}; head: LR sweep {1e-3, 5e-3}, decided 2026-12-24) | lower / upper reference |
 | E4 | **main rank sweep** | lora & dora, r ∈ {1, 2, 4, 8, 16}, α=2r, both datasets, 3 seeds | main table and figure |
 | E5 | detach ablation | dora r=8, detach_norm ∈ {1, 0}, SST-2, 3 seeds | memory/time/accuracy cost of the trick |
 | E6 | ΔM / ΔD analysis | checkpoints from full, lora r=8, dora r=8 (seed 0) | reproduce the paper's Figure-2-style plot |
@@ -190,7 +192,7 @@ Before E4, estimate the total GPU time from E2 timings and tell me; reduce (subs
 - [x] `src/data.py` + `tests/test_data.py`
 - [x] `src/adapters.py` (LoRALinear, DoRALinear) + `tests/test_adapters.py` all green, incl. PEFT equality
 - [x] `src/inject.py` + parameter counts printed for each method
-- [ ] `src/train.py` + E0 smoke test locally
+- [x] `src/train.py` + E0 smoke test locally
 - [ ] Repo on GitHub, `01_colab_runs.ipynb` works on a T4
 - [ ] E1, E2 done → chosen LRs written here: LoRA = ____, DoRA = ____, full = ____
 - [ ] E3, E4, E5 done (CSV in `results/`)
@@ -266,7 +268,27 @@ Keep this section up to date after every milestone: what was built, decisions ta
 - `tests/test_inject.py` (tiny random Qwen2: 2 layers, hidden 64, 4 heads, 2 KV heads, FFN 128, 3 labels; no download): 14 tests, all pass — exactly the 5 target modules per layer replaced (o_proj, gate_proj, score untouched); trainable counts for all 6 methods equal the formula; base weights and embeddings frozen, only `lora_A/lora_B/magnitude/score.weight` trainable; adapter dropout 0.05; whole-model logits unchanged at init (lora, dora); **whole-model PEFT equality**: same A, B, m copied into PEFT → same logits and same gradients of every A and B for the HF cross-entropy loss (lora and dora).
 - Full test suite: **46 passed** (data 12, adapters 20, inject 14).
 
-### 12.5 Open items
-- `.strip()` for SST-2 texts (see 12.2).
-- Git repository not initialised yet (no commits so far).
-- Decisions from the first review still open (to be fixed before `train.py`): LR for the `head` baseline, weight decay for `full`, how "best epoch's test score" is computed, deterministic `run_id`.
+### 12.5 Milestone 5 — Training script and E0 smoke test (done)
+- **Decisions taken (user: "use your proposals", 2026-12-24):** `.strip()` all texts; head LR sweep {1e-3, 5e-3} in E3; weight decay 0.0 for all methods; best-epoch rule and deterministic `run_id` as written in Section 7.
+- **Git:** repository initialised (`main`). First commit `13e0312` = milestones 1–4 (reviewed). Milestone 5 is **not committed yet** (waiting for review). Note: the user's global git config has an `nbstripout` filter pointing to a missing Python (`~/anaconda3/envs/myenv/bin/python3.10`) → git prints an error, the notebook is committed with its outputs. Not changed (global user setting).
+- `src/data.py` changes: `load_splits` strips leading/trailing whitespace of every text (`strip_text`), so the last SST-2 token is no longer always the space token 220; `build_dataloaders(..., max_eval=None)` takes a fixed subset (seed 42) of validation and test — **smoke tests only**. `tests/test_data.py`: +1 test (all texts stripped), dataloader test checks `max_eval`.
+- `src/utils.py` additions: `synchronize(device)` (CUDA/MPS work is asynchronous; timers need a sync), `reset_peak_memory` / `peak_memory_mb` (CUDA only; `None` → empty CSV cell on MPS/CPU), `git_commit()` (short hash + `-dirty` if tracked files have uncommitted changes).
+- `src/train.py`:
+  - CLI as in Section 7, plus extra arguments with CLAUDE.md defaults: `--dropout 0.05`, `--weight_decay 0.0`, `--warmup_steps 100`, `--max_length 64`, `--model_name`, `--ckpt_dir checkpoints`, and smoke-test-only `--max_steps`, `--max_eval`. `--alpha` defaults to 2·rank.
+  - Order: `run_exists` check → `load_base_model(num_labels, seed)` → `set_seed(seed)` → `prepare_model` → `.to(device)` → `build_dataloaders` → AdamW over trainable params + `get_linear_schedule_with_warmup` → explicit loop (forward → `F.cross_entropy` → `backward` → `clip_grad_norm_(1.0)` → `optimizer.step` → `scheduler.step` → `zero_grad`) → after every epoch `evaluate` on val and test (accuracy + macro-F1 via scikit-learn) → one CSV row appended.
+  - `train_time_s` excludes evaluation and checkpoint saving (clock paused, with `synchronize`); `time_per_step_ms = train_time / steps`. `device` column includes the GPU name on CUDA (e.g. `cuda (Tesla T4)`).
+  - `--save_ckpts 1`: at `checkpoint_steps(total)` = steps at 1/4, 2/4, 3/4 + last → `checkpoints/{run_id}/step_{k}.pt` with `lora_A`, `lora_B`, (`magnitude`) of every adapter and `merged_weight` of every `q_proj` / `v_proj`; for `full` only the q/v weights. W0 (step 0) is not saved — reload it from the pretrained model.
+- `tests/test_train.py`: 9 tests, all pass — run_id determinism and suffixes, rank/alpha = 0 for head/full, checkpoint steps, and end-to-end runs with a tiny Qwen2 (hidden 32, 2 layers) saved with `save_pretrained` + the real tokenizer (vocab = `len(tokenizer)`), real SST-2 data, 4 steps: one CSV row with exactly `CSV_COLUMNS`, rerun skipped (still one row), DoRA/full checkpoint files and keys, `head` / `lora` / `peft_dora` runs complete.
+- Full test suite: **56 passed** (data 13, adapters 20, inject 14, train 9).
+- **E0 smoke test** (real Qwen2.5-0.5B, MPS): `python -m src.train --dataset sst2 --method dora --rank 4 --lr 2e-4 --seed 0 --epochs 2 --max_train 200 --max_steps 20 --max_eval 200 --out results/smoke.csv`
+  - trainable 1,642,240 / 495,675,008; 20 steps (13 + 7), warmup 1 step.
+  - loss: step 1 → 6.43, step 5 → 3.13, step 8 → 1.60, step 13 → 1.16, steps 14–20 between 0.93 and 2.83 (noisy, batch 16) → **loss decreases** ✓; CSV row written ✓; pipeline works ✓.
+  - val_acc 0.55 → 0.56 (200 examples), test_acc 0.43 — meaningless after 20 steps on 200 examples, as expected.
+  - Speed on MPS: 25.4 s for 20 steps → **1,268 ms/step** (fp32, batch 16, r=4). Whole command ≈ 63 s incl. loading and evaluation. T4 timing still to be measured (E2).
+- **Finding: very large initial loss.** Binary cross-entropy at chance is ln 2 ≈ 0.69, but the first loss is 6.4 (8.6 on 4 hand-written sentences). Cause: the last-token hidden state of Qwen2.5-0.5B (after the final norm) has norm ≈ 220–335 with single dimensions up to ≈ 209 ("massive activations"), so a head drawn from N(0, 0.02) already gives logits around ±10 (e.g. [−11.1, 1.2]) and every example is confidently assigned to one class. Gradient clipping limits the damage, but early steps are spent undoing the random head. Proposal (NOT applied, design decision for the user): initialise `score.weight` with zeros → initial logits 0, loss exactly ln(num_labels), same start for every seed and method (the seed still changes A and the batch order). Alternative: a much smaller std.
+
+### 12.6 Open items
+- Decide on the head initialisation (see finding in 12.5).
+- Review and commit milestone 5.
+- Full fine-tuning on T4 may need gradient accumulation and/or fp16 autocast — not implemented yet; decide after the first T4 timing.
+- `results/smoke.csv` (E0 row) is in `results/`; keep it as evidence of E0 or delete before the real runs.

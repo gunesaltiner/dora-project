@@ -1,8 +1,6 @@
-"""Small helpers: seeding, device selection, parameter counting.
-
-(Timing and memory helpers will be added together with src/train.py.)
-"""
+"""Small helpers: seeding, device selection, parameter counting, timing, memory, git commit."""
 import random
+import subprocess
 
 import numpy as np
 import torch
@@ -36,3 +34,41 @@ def count_parameters(model):
         if p.requires_grad:
             trainable += p.numel()
     return trainable, total
+
+
+def synchronize(device):
+    """Wait until the GPU has finished all queued work (GPU calls are asynchronous).
+
+    Without this, a timer would only measure how long it took to *queue* the work.
+    """
+    if device.type == "cuda":
+        torch.cuda.synchronize()
+    elif device.type == "mps":
+        torch.mps.synchronize()
+
+
+def reset_peak_memory(device):
+    if device.type == "cuda":
+        torch.cuda.reset_peak_memory_stats()
+
+
+def peak_memory_mb(device):
+    """Peak GPU memory allocated by PyTorch tensors since the last reset, in MB.
+
+    Only CUDA keeps a peak value; on MPS / CPU we return None (empty cell in the CSV).
+    """
+    if device.type == "cuda":
+        return torch.cuda.max_memory_allocated() / 1024**2
+    return None
+
+
+def git_commit():
+    """Short hash of the current git commit, with "-dirty" if there are uncommitted changes."""
+    try:
+        commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"],
+                                capture_output=True, text=True, check=True).stdout.strip()
+        status = subprocess.run(["git", "status", "--porcelain", "--untracked-files=no"],
+                                capture_output=True, text=True, check=True).stdout.strip()
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        return "unknown"
+    return commit + ("-dirty" if status else "")

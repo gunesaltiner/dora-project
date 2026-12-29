@@ -50,6 +50,13 @@ def test_columns(sst2, emotion):
             assert splits[split].column_names == ["text", "label"]
 
 
+def test_texts_are_stripped(sst2, emotion):
+    for splits in (sst2, emotion):
+        for split in ("train", "validation", "test"):
+            texts = list(splits[split]["text"])
+            assert all(t == t.strip() for t in texts)
+
+
 # ---------- label sets ----------
 
 def test_sst2_labels(sst2):
@@ -114,6 +121,10 @@ def test_build_dataloaders(tokenizer):
     assert num_labels == 2
     assert len(loaders["train"].dataset) == 200
     assert len(loaders["test"].dataset) == 872
+
+    small, _ = build_dataloaders("sst2", tokenizer, max_train=200, max_eval=50)
+    assert len(small["validation"].dataset) == 50
+    assert len(small["test"].dataset) == 50
 
     batch = next(iter(loaders["train"]))
     assert batch["input_ids"].shape[0] == 16                   # (batch, seq_len)
