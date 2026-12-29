@@ -193,7 +193,7 @@ Before E4, estimate the total GPU time from E2 timings and tell me; reduce (subs
 - [x] `src/adapters.py` (LoRALinear, DoRALinear) + `tests/test_adapters.py` all green, incl. PEFT equality
 - [x] `src/inject.py` + parameter counts printed for each method
 - [x] `src/train.py` + E0 smoke test locally
-- [ ] Repo on GitHub, `01_colab_runs.ipynb` works on a T4
+- [ ] Repo on GitHub, `01_colab_runs.ipynb` works on a T4 — repo public ✓, notebook written ✓ (12.9), first T4 run pending
 - [ ] E1, E2 done → chosen LRs written here: LoRA = ____, DoRA = ____, full = ____
 - [ ] E3, E4, E5 done (CSV in `results/`)
 - [ ] E6 analysis + all figures
@@ -299,8 +299,26 @@ Keep this section up to date after every milestone: what was built, decisions ta
 - **Tests:** `test_train.py` +2 (`test_zero_head_gives_chance_loss` for 2 and 6 labels: head all zeros, logits 0, loss = ln(num_labels)). The tiny test checkpoint is now saved as `Qwen2ForCausalLM` (like the real Qwen checkpoint, which has no `score`); before, a saved 2-label head made loading with 6 labels fail with a size mismatch. Full suite: **58 passed**.
 - **`README.md`** added (setup, tests, one run, smoke test, layout).
 
-### 12.8 Open items
-- Push `b35bcf5` and the following commit to GitHub (Colab clones from GitHub).
-- Milestone 6: `notebooks/01_colab_runs.ipynb`. On Colab do **not** install `requirements-lock.txt` as a whole (it pins torch 2.15.0 and Mac packages such as `appnope`, and would replace Colab's CUDA torch); install only the project libraries (transformers, datasets, peft, accelerate) pinned to the lock versions, keep Colab's torch, and record the versions. Results must survive the end of the runtime (Google Drive and/or git push).
-- Full fine-tuning on T4 may need gradient accumulation and/or fp16 autocast — not implemented yet; decide after the first T4 timing.
+### 12.8 Pushed to GitHub
+- `b35bcf5` and `3bf3bd7` pushed by the user (2026-12-30); `origin/main` = local `main`.
+
+### 12.9 Milestone 6 — Colab notebook (written, waiting for the first T4 run)
+- `notebooks/01_colab_runs.ipynb` (24 cells, `accelerator: GPU`, `gpuType: T4` in the metadata). Generated from a script; all code cells checked for Python syntax, and every command line in it parsed with `src.train.parse_args` (run ids below).
+- Cells in order:
+  1. `!nvidia-smi`.
+  2. Mount Google Drive; `DRIVE_DIR = /content/drive/MyDrive/dora-project`, `RESULTS_DIR = DRIVE_DIR/results`, `CKPT_DIR = DRIVE_DIR/checkpoints` → results and checkpoints survive the end of the runtime.
+  3. `git clone https://github.com/gunesaltiner/dora-project.git /content/dora-project` the first time, `git pull` afterwards; `%cd` into it; print the commit. → **always push local changes before using Colab.**
+  4. `pip install transformers==5.27.1 datasets==5.2.0 peft==0.22.0 accelerate==1.16.0` (lock versions; Colab's own CUDA torch is kept, scikit-learn/pandas/matplotlib/tqdm/pytest are preinstalled). Prints python, torch, CUDA, GPU name, transformers, datasets, peft, scikit-learn and saves them to `DRIVE_DIR/colab_versions.txt` for the report; asserts that a GPU is available.
+  5. `python -m pytest tests/ -q` on the GPU runtime.
+  6. Helpers: `run_block(arg_list, csv_name, save_ckpts=False)` runs `python -m src.train <args> --out RESULTS_DIR/csv_name --ckpt_dir CKPT_DIR` for each entry with `get_ipython().system` (output streamed into the cell); `show(csv_name)` displays the main CSV columns with pandas. After a disconnect: run cells 1–4 (+ helpers) again and re-run the experiment cell — finished `run_id`s are skipped.
+  7. **E0 on T4** → `smoke.csv` (on Drive): (a) the local smoke command (`sst2_dora_r4_a8_lr0.0002_s0_e2_n200_d1_steps20_eval200`); (b) `sst2_dora_r8_a16_lr0.0002_s0_e1_n10000_d1_steps30_eval200` and (c) `sst2_full_r0_a0_lr2e-05_s0_e1_n10000_d1_steps30_eval200` → realistic ms/step and peak memory for adapters and for full fine-tuning (does full FT fit into 16 GB in fp32 with batch 16?).
+  8. **E1** → `e1_correctness.csv`: `sst2_dora_r8_a16_lr0.0002_s0_e1_n2000_d1` vs. `sst2_peft_dora_r8_a16_lr0.0002_s0_e1_n2000_d1`.
+  9. **E2** → `e2_lr_sweep.csv`: lora and dora, r=8, lr ∈ {1e-4, 2e-4, 5e-4, 1e-3}, seed 0, 10k SST-2 subset, `E2_EPOCHS = 1` (8 runs, e.g. `sst2_lora_r8_a16_lr0.0001_s0_e1_n10000_d1`); a cell prints the table and the best LR per method by **validation** accuracy.
+  10. Placeholder for E3–E5 (added after the GPU-time estimate and the epochs decision).
+  11. Zip `RESULTS_DIR` and download it (to copy the CSVs into the local `results/` and commit them).
+- Choices made here (can be changed): E1 uses a 2,000-example subset and 1 epoch (correctness check, not a benchmark); E2 uses 1 epoch to keep the sweep short — the final number of epochs is decided after E2 together with the time estimate; full FT in the E0 timing uses lr 2e-5 (middle of the E3 sweep).
+
+### 12.10 Open items
+- **User:** open `notebooks/01_colab_runs.ipynb` in Colab (T4), run cells 1–5, then E0, E1, E2; bring back `smoke.csv`, `e1_correctness.csv`, `e2_lr_sweep.csv` (and `colab_versions.txt`). Then: tick milestone 6, write the chosen LRs into milestone 7, estimate the total GPU time for E3–E5 and decide the epochs / subset.
+- Full fine-tuning on T4 may need gradient accumulation and/or fp16 autocast — decide after the E0 T4 numbers (peak memory of the `full` run).
 - Global git config: the `nbstripout` filter points to a missing Python (`~/anaconda3/envs/myenv/bin/python3.10`) → harmless error message on every git command; user's own setting.
