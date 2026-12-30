@@ -1,2 +1,4 @@
 run_id,timestamp,dataset,method,rank,alpha,lr,seed,epochs,batch_size,max_train,detach_norm,trainable_params,total_params,trainable_pct,best_epoch,val_acc,val_f1,test_acc,test_f1,train_time_s,time_per_step_ms,peak_mem_mb,device,git_commit
-sst2_dora_r4_a8_lr0.0002_s0_e2_n200_d1_steps20_eval200,2026-12-30T01:36:03,sst2,dora,4,8,0.0002,0,2,16,200,1,1642240,495675008,0.3313,1,0.71,0.7095,0.7,0.6862,24.3,1217.4,,mps,b35bcf5
+sst2_dora_r4_a8_lr0.0002_s0_e2_n200_d1_steps20_eval200,2026-12-30T20:53:05,sst2,dora,4,8,0.0002,0,2,16,200,1,1642240,495675008,0.3313,1,0.71,0.71,0.685,0.6682,10.7,537.2,5432.7,cuda (Tesla T4),daa0672
+sst2_dora_r8_a16_lr0.0002_s0_e1_n10000_d1_steps30_eval200,2026-12-30T20:53:53,sst2,dora,8,16,0.0002,0,1,16,10000,1,3116800,497149568,0.6269,1,0.795,0.7807,0.875,0.8719,15.9,531.5,5726.7,cuda (Tesla T4),daa0672
+sst2_full_r0_a0_lr2e-05_s0_e1_n10000_d1_steps30_eval200,2026-12-30T20:54:40,sst2,full,0,0,2e-05,0,1,16,10000,1,494034560,494034560,100.0,1,0.88,0.8764,0.875,0.8711,17.9,595.2,9479.8,cuda (Tesla T4),daa0672

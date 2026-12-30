@@ -1,0 +1,2 @@
+run_id,timestamp,dataset,method,rank,alpha,lr,seed,epochs,batch_size,max_train,detach_norm,trainable_params,total_params,trainable_pct,best_epoch,val_acc,val_f1,test_acc,test_f1,train_time_s,time_per_step_ms,peak_mem_mb,device,git_commit
+sst2_dora_r4_a8_lr0.0002_s0_e2_n200_d1_steps20_eval200,2026-12-30T01:36:03,sst2,dora,4,8,0.0002,0,2,16,200,1,1642240,495675008,0.3313,1,0.71,0.7095,0.7,0.6862,24.3,1217.4,,mps,b35bcf5

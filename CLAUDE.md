@@ -142,7 +142,7 @@ dora-project/
 CLI: `python -m src.train --dataset {sst2,emotion} --method {head,lora,dora,full,peft_lora,peft_dora} --rank R --alpha A --lr LR --seed S [--epochs E] [--batch_size 16] [--max_train N] [--detach_norm 1] [--save_ckpts 1] [--out results/main.csv]`
 
 - AdamW (weight decay 0.0 for **all** methods, incl. `full` — decided 2026-12-24), linear schedule with warmup (`min(100, round(6% of all steps))`), batch size 16, dropout 0.05 on the adapter input, gradient clipping 1.0.
-- Epochs: start with 1–3 (decide after the LR sweep and timing); same number for all methods of a block.
+- Epochs: start with 1–3 (decide after the LR sweep and timing); same number for all methods of a block. **Decided 2026-12-31 (12.10): 1 epoch; SST-2 10k subset (seed 42), Emotion all 16,000.**
 - Seeds: `0, 1, 2`. Set `random`, `numpy`, `torch` seeds; record them.
 - Evaluate on validation each epoch; keep the epoch with the best validation accuracy; report that epoch's test score. Implementation (decided 2026-12-24): val **and** test are measured after every epoch (no weights stored); only the test score of the best-val epoch (first one on ties) is written to the CSV. Nothing is selected on test.
 - If `--save_ckpts 1`: save adapter weights (A, B, m) and the merged q/v weights at 3 evenly spaced steps + the end → `checkpoints/{run_id}/step_{k}.pt`.
@@ -193,8 +193,8 @@ Before E4, estimate the total GPU time from E2 timings and tell me; reduce (subs
 - [x] `src/adapters.py` (LoRALinear, DoRALinear) + `tests/test_adapters.py` all green, incl. PEFT equality
 - [x] `src/inject.py` + parameter counts printed for each method
 - [x] `src/train.py` + E0 smoke test locally
-- [ ] Repo on GitHub, `01_colab_runs.ipynb` works on a T4 — repo public ✓, notebook written ✓ (12.9), first T4 run pending
-- [ ] E1, E2 done → chosen LRs written here: LoRA = ____, DoRA = ____, full = ____
+- [x] Repo on GitHub, `01_colab_runs.ipynb` works on a T4 (first T4 session 2026-12-30, see 12.10)
+- [ ] E1, E2 done → chosen LRs written here: LoRA = **2e-4**, DoRA = **5e-4** (E2, 12.10), full = ____ (from E3), head = ____ (from E3)
 - [ ] E3, E4, E5 done (CSV in `results/`)
 - [ ] E6 analysis + all figures
 - [ ] (optional) E7 GPT-2
@@ -318,7 +318,62 @@ Keep this section up to date after every milestone: what was built, decisions ta
   11. Zip `RESULTS_DIR` and download it (to copy the CSVs into the local `results/` and commit them).
 - Choices made here (can be changed): E1 uses a 2,000-example subset and 1 epoch (correctness check, not a benchmark); E2 uses 1 epoch to keep the sweep short — the final number of epochs is decided after E2 together with the time estimate; full FT in the E0 timing uses lr 2e-5 (middle of the E3 sweep).
 
-### 12.10 Open items
-- **User:** open `notebooks/01_colab_runs.ipynb` in Colab (T4), run cells 1–5, then E0, E1, E2; bring back `smoke.csv`, `e1_correctness.csv`, `e2_lr_sweep.csv` (and `colab_versions.txt`). Then: tick milestone 6, write the chosen LRs into milestone 7, estimate the total GPU time for E3–E5 and decide the epochs / subset.
-- Full fine-tuning on T4 may need gradient accumulation and/or fp16 autocast — decide after the E0 T4 numbers (peak memory of the `full` run).
+### 12.10 First T4 session — E0, E1, E2 (2026-12-30, commit `daa0672`, clean)
+- CSVs downloaded from Drive into `results/`: `smoke.csv` (now the 3 T4 rows; the earlier local MPS row from 12.7 is kept in `results/smoke_mps.csv`, because both runs have the same `run_id`), `e1_correctness.csv`, `e2_lr_sweep.csv`, `colab_versions.txt`.
+- Colab versions: Python 3.13.18, torch 2.14.1+cu130, CUDA 13.0, Tesla T4, transformers 5.27.1, datasets 5.2.0, peft 0.22.0, scikit-learn 1.6.1 (local: Python 3.11.3, torch 2.15.0, scikit-learn 1.9.1).
+- `pytest` on the T4 runtime: run in cell 5 (user reported no failure).
+- **E0 on T4** (`smoke.csv`, 20–30 steps each):
+
+  | run | ms/step | peak mem (MB) |
+  |---|---|---|
+  | dora r4, 200 ex. (local smoke command) | 537 | 5,433 |
+  | dora r8, 10k subset, 30 steps | 532 | 5,727 |
+  | full, lr 2e-5, 10k subset, 30 steps | 595 | 9,480 |
+
+  → **full fine-tuning fits on the T4 in fp32 with batch 16** (9.5 of 16 GB) → no gradient accumulation and no fp16 needed. The smoke command on T4 gives val 0.71 (same as MPS) and test 0.685 (MPS: 0.70): GPU vs. MPS floating-point differences.
+- **E1** (`e1_correctness.csv`, r=8, lr 2e-4, 2,000 examples, 1 epoch, seed 0):
+
+  | method | val_acc | test_acc | ms/step | peak mem (MB) |
+  |---|---|---|---|---|
+  | dora (ours) | 0.9041 | 0.906 | 554.8 | 5,905 |
+  | peft_dora | 0.9008 | 0.906 | 592.2 | 5,930 |
+
+  - Same trainable count (3,116,800). Not bit-identical: PEFT builds `lora_A` / `lora_B` as `nn.Linear` (`peft/tuners/lora/layer.py` l. 267–268), which draws default random weights first and then re-initialises A with `kaiming_uniform_` → PEFT consumes the RNG differently, so with the same seed the two runs start from **different A matrices** and follow different trajectories. Exact numerical equality (same weights → same outputs and gradients) is shown by the unit tests (12.3, 12.4); E1 shows that the two implementations behave the same end-to-end (val diff 0.0033 ≈ 11 of 3,368 examples, identical test accuracy).
+  - Our DoRA is ≈ 6% faster per step than PEFT's, with the same memory.
+- **E2** (`e2_lr_sweep.csv`, SST-2 10k subset, r=8, α=16, 1 epoch = 625 steps, warmup 38, seed 0):
+
+  | lr | LoRA val_acc | DoRA val_acc |
+  |---|---|---|
+  | 1e-4 | 0.9249 | 0.9240 |
+  | 2e-4 | **0.9314** | 0.9302 |
+  | 5e-4 | 0.9183 | **0.9314** |
+  | 1e-3 | 0.5704 (diverged) | 0.9112 |
+
+  - Chosen by validation accuracy only (rule of Section 8): **LoRA 2e-4, DoRA 5e-4**. DoRA's 5e-4 vs. 2e-4 differ by 0.0012 (≈ 4 validation examples) — within single-seed noise; we follow the rule and note this in the report. The paper used 2e-4 for DoRA r=16 on LLaMA-7B.
+  - Observation (single seed, do not over-claim): at lr 1e-3 LoRA collapses to near chance (val 0.57) while DoRA still reaches 0.91 → DoRA seems more robust to a large LR. Worth a sentence in the report.
+  - Cost (RQ4, r=8, SST-2 batches): LoRA **314 ms/step, 4,739 MB**; DoRA **525 ms/step (+67%), 5,994 MB (+26%)**; full 595 ms/step, 9,480 MB.
+- **GPU-time estimate for E3–E5** (script in the session scratchpad; inputs: measured ms/step above, ≈ 70–80 s per run for loading + evaluation (from the CSV timestamps), Emotion batches have 1.36× more padded tokens than SST-2 10k batches (705 vs. 519 per batch, measured locally) → assumed 1.36× slower; guesses: head ≈ 110 ms/step, DoRA without detach ≈ 1.25× DoRA). Run counts: E3 = per dataset full 3 (LR sweep, seed 0) + 2 (seeds 1, 2 at the best LR), head 2 + 2 → 18 runs; E4 = 60 runs; E5 = 3 runs with `detach_norm 0` (the `detach_norm 1` runs are reused from E4).
+
+  | option | E3 | E4 | E5 | total |
+  |---|---|---|---|---|
+  | A: SST-2 10k, Emotion 16k (all), 1 epoch | 2.3 h | 8.2 h | 0.4 h | **10.9 h** |
+  | B: same, 2 epochs | 4.4 h | 15.9 h | 0.8 h | 21.1 h |
+  | C: SST-2 10k, Emotion 10k, 2 epochs | 3.4 h | 12.4 h | 0.8 h | 16.6 h |
+  | D: SST-2 10k, Emotion 16k, 3 epochs (paper) | 6.5 h | 23.7 h | 1.2 h | 31.3 h |
+  | E: SST-2 all (64k), Emotion 16k, 1 epoch | 5.5 h | 20.0 h | 2.2 h | 27.7 h |
+
+  - **Decision (2026-12-31, user: "do what fits a course project and its presentation"): option A.** Reasons: the LRs were chosen with 1 epoch, so 1 epoch keeps E2 and E4 consistent; 1 epoch already reaches 92–93% on SST-2; ≈ 11 h fits into about three Colab sessions. Drawback: with 1 epoch there is no best-epoch selection (validation is still used for the LR). Fallback if time is left: option C.
+
+### 12.11 E3–E5 cells added to `01_colab_runs.ipynb` (2026-12-31, now 34 cells)
+- Settings cell: `EPOCHS = 1`, `DATA = {"sst2": "--max_train 10000", "emotion": ""}` (Emotion: all 16,000), `LR = {"lora": "2e-4", "dora": "5e-4"}`, `SEEDS = (0, 1, 2)`.
+- **E3a** → `e3_baselines.csv`: full lr ∈ {1e-5, 2e-5, 5e-5} and head lr ∈ {1e-3, 5e-3}, seed 0, both datasets (10 runs). **E3b**: reads the seed-0 rows, picks the best LR per (dataset, method) by **validation** accuracy, runs seeds 1 and 2 (8 runs).
+- **E4** → `e4_rank_sweep.csv`: lora / dora × r ∈ {1, 2, 4, 8, 16} × both datasets × 3 seeds (60 runs), looped **seed by seed** (complete rank curves after each seed). A cell prints mean / std / count of test accuracy per (dataset, rank, method).
+- **E5** → `e5_detach.csv`: dora r=8, SST-2, `--detach_norm 0`, 3 seeds; compared with the `detach_norm 1` rows of E4 (same settings) on test accuracy, ms/step and peak memory.
+- **Checkpoints for E6** (`--save_ckpts 1`, on Drive): SST-2 seed 0 — `full` at all three sweep LRs (best LR unknown beforehand) and `lora` / `dora` r=8 in E4.
+- Note: the E2 rows `sst2_lora_r8_a16_lr0.0002_s0_…` / `sst2_dora_r8_a16_lr0.0005_s0_…` have the same `run_id`s as two E4 runs but live in another CSV → they are re-run in E4 (needed anyway for the checkpoints).
+- Checked: all code cells parse; every generated command passes `src.train.parse_args`, all `run_id`s unique.
+
+### 12.12 Open items
+- **User:** push, then in Colab run cells 1–4 + helpers + settings, then E3a, E3b, E4, E5 (any order, several sessions; finished runs are skipped). Bring back `e3_baselines.csv`, `e4_rank_sweep.csv`, `e5_detach.csv`. Then: full / head LRs into milestone 7, and E6 (`src/analysis.py`) + figures (`src/plots.py`).
+- Meanwhile (local, no GPU needed): `src/analysis.py` and `src/plots.py` can be written and tested on the E0–E2 CSVs and on checkpoints from a tiny local run.
 - Global git config: the `nbstripout` filter points to a missing Python (`~/anaconda3/envs/myenv/bin/python3.10`) → harmless error message on every git command; user's own setting.
